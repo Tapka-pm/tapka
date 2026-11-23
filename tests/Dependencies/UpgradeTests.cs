@@ -175,6 +175,17 @@ internal static class UpgradeTests
             cleanup = await Command("cleanup");
             Check(cleanup.Contains("Keeping dep@1") && Directory.Exists(PathFor("dep", "1")),
                 $"Cleanup could not recover the old shim's dependencies.\n{cleanup}");
+
+            await Command("uninstall", "demo");
+            Check((!File.Exists(Public("demo")) || (await ArchiveTests.Run(Public("demo"), root, "/d", "/c", "exit 23")).Error.Contains("unavailable"))
+                && (await Command("list", "demo")).Length == 0,
+                "Uninstall left the running package available for new launches.");
+            await Command("cleanup");
+            Check(Directory.Exists(PathFor("demo", "1")) && Directory.Exists(PathFor("dep", "1")),
+                "Cleanup removed files still needed by the worker.");
+            await Command("install", "demo@lts", "--repository", local);
+            Check((await ArchiveTests.Run(Public("demo"), root, "/d", "/c", "exit 23")).ExitCode == 23,
+                "Reinstall did not reactivate the public command.");
         }
         finally
         {
@@ -212,6 +223,42 @@ internal static class UpgradeTests
         await Run(binary, 1, "upgrade", "missing");
         Check(Directory.Exists(PathFor("demo", "2")) && Directory.Exists(PathFor("dep", "2")), "A downgrade removed newer binaries.");
 
+        await Command("install", "dep", "--repository", local);
+        Check((await Command("uninstall", "dep")).Contains("required by demo") && !File.Exists(Public("dep-tool")) &&
+            (await Command("list", "dep", "--explicit")).Length == 0 &&
+            (await ArchiveTests.Run(Public("demo"), root, "/d", "/c", "dep-tool.exe /d /c exit 23")).ExitCode == 23,
+            "Uninstall did not withdraw the explicit command while preserving the private dependency.");
+        await Run(binary, 1, "uninstall", "other@1");
+        await Run(binary, 1, "uninstall");
+        var otherSettings = Path.Combine(shims.GenerationDirectory(shims.ActiveGeneration!), "public", "other-tool.exe.cfg");
+        ExecuteSql("""
+            CREATE TRIGGER reject_uninstall BEFORE DELETE ON packages WHEN OLD.id = 'other'
+            BEGIN SELECT RAISE(ABORT, 'uninstall test failure'); END;
+            """);
+        Check((await Run(binary, 1, "uninstall", "other")).Contains("uninstall test failure"), "Uninstall did not report the database failure.");
+        await CheckPath("other", "2");
+        Check(File.Exists(otherSettings) && (await ArchiveTests.Run(Public("other-tool"), root, "/d", "/c", "exit 17")).ExitCode == 17 &&
+            Directory.Exists(PathFor("other", "1")), "Failed uninstall did not restore all versions and the public command.");
+        ExecuteSql("DROP TRIGGER reject_uninstall");
+        using (File.Open(Path.Combine(PathFor("other", "2"), "tool.exe"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (File.Open(Public("other-tool"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var removal = await Command("uninstall", "OTHER");
+            Check(removal.Contains("tapka cleanup") && !File.Exists(otherSettings) && (await Command("list", "other")).Length == 0 &&
+                (await ArchiveTests.Run(Public("other-tool"), root, "/d", "/c", "exit 23")).Error.Contains("unavailable") &&
+                !Directory.Exists(PathFor("other", "1")) && Directory.Exists(PathFor("other", "2")),
+                $"Uninstall did not immediately disable the locked launcher and remove the unused version.\n{removal}");
+            await Run(binary, 1, "upgrade", "other");
+            await Command("cleanup");
+            Check(Directory.Exists(PathFor("other", "2")), "Cleanup removed a locked version.");
+        }
+        await Command("cleanup");
+        Check(!Directory.Exists(Path.Combine(installation, "packages", "other")) && !File.Exists(Public("other-tool")),
+            "Cleanup left the deferred package or its retired launcher.");
+        Check((await Run(binary, 1, "uninstall", "other")).Contains("not installed"), "Missing package was not reported.");
+        await Command("install", "other", "--repository", remoteSource);
+        await CheckPath("other", "2");
+
         var moved = Path.Combine(root, "moved installation");
         Directory.Move(installation, moved);
         var relocated = await ArchiveTests.Run(Path.Combine(moved, "shims", "public", "demo.exe"), root, "/d", "/c", "where dep-tool.exe");
@@ -238,7 +285,7 @@ internal static class UpgradeTests
         Recipe(local, "powershell", "1", "pwsh", cmd, []);
         Recipe(local, "shared-clean", "1", "shared-clean", cmd, ["shared-leaf"]);
         Recipe(local, "shared-leaf", "1", "shared-leaf", cmd, []);
-        Recipe(local, "orphan-clean", "1", "orphan-clean", cmd, ["orphan-leaf"]);
+        Recipe(local, "orphan-clean", "1", "pin-tool", cmd, ["orphan-leaf"]);
         Recipe(local, "orphan-leaf", "1", "orphan-leaf", cmd, []);
         Recipe(local, "clean-peer", "1", "clean-peer", cmd, ["shared-clean"]);
         await Command("update", "--repository", local);
@@ -324,6 +371,26 @@ internal static class UpgradeTests
         await Command("cleanup");
         Check(!CleanupJournal.HasPending(installation) && !Directory.Exists(PathFor("clean-app", "2")) && Directory.Exists(oldApp),
             "Recovery did not finish the committed cleanup.");
+        File.Copy(cmd, Public("clean-app"), overwrite: true);
+        var extraFile = Path.Combine(installation, "packages", "clean-app", "notes.txt");
+        File.WriteAllText(extraFile, "user notes");
+        await Command("uninstall", "clean-app");
+        Check(File.Exists(Public("clean-app")) && File.Exists(extraFile) && !Directory.Exists(oldApp) && Directory.Exists(orphan) &&
+            Directory.Exists(orphanLeaf), "Uninstall removed an unmanaged command or an unrequested dependency.");
+        await Command("uninstall", "orphan-clean");
+        Check(!Directory.Exists(orphan) && File.Exists(Public("pin-tool")), "Uninstall removed another package's public command.");
+
+        ExecuteSql("""
+            CREATE TRIGGER reject_version_removal BEFORE DELETE ON package_versions WHEN OLD.id = 'pinned'
+            BEGIN SELECT RAISE(ABORT, 'locked inventory'); END;
+            """);
+        var failedCleanup = await Run(binary, 1, "uninstall", "pinned");
+        Check(failedCleanup.Contains("locked inventory") && !File.Exists(Public("pin-tool")) &&
+            (await Command("list", "pinned")).Length == 0 && Directory.Exists(PathFor("pinned", "1")),
+            "A failure during physical removal republished the package.");
+        ExecuteSql("DROP TRIGGER reject_version_removal");
+        await Command("cleanup");
+        Check(!Directory.Exists(PathFor("pinned", "1")), "Cleanup did not retry physical removal.");
 
         installation = Path.Combine(root, "legacy");
         var legacy = Directory.CreateDirectory(Path.Combine(installation, "packages", "old-app")).FullName;

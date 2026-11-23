@@ -94,7 +94,19 @@ internal sealed class CleanupJournal(string root, string batch, string[] entries
         Move(Path.Combine(root, relative), Destination(index), attributes);
     }
 
+    public void StageEmptyDirectory(int index)
+    {
+        var relative = Source(index);
+        if (CleanupPackageFiles.CheckPath(root, relative) is null || Directory.EnumerateFileSystemEntries(Path.Combine(root, relative)).Any())
+            return;
+        Stage(index);
+        if (Directory.EnumerateFileSystemEntries(Destination(index)).Any())
+            throw new IOException($"Directory '{relative}' changed during uninstall.");
+    }
+
     public void Commit(InstalledPackages inventory, IEnumerable<PackageVersion> versions) => inventory.CommitCleanup(batch, versions);
+
+    public void Deactivate(InstalledPackages inventory, string id, bool required) => inventory.Deactivate(batch, id, required);
 
     public void RestoreIfUncommitted(InstalledPackages inventory)
     {
@@ -154,6 +166,11 @@ internal sealed class CleanupJournal(string root, string batch, string[] entries
     {
         var path = PackageRepository.RelativePath(entries[index]);
         var parts = path.Split(Path.DirectorySeparatorChar);
+        if (parts is ["shims", "public", var command] && command == PackageRepository.NormalizeCommand(command))
+            return path;
+        if (parts is ["shims", "generations", var generation, "public", var settings] && Guid.TryParseExact(generation, "N", out _) &&
+            settings == PackageRepository.NormalizeCommand(Path.GetFileNameWithoutExtension(settings)) + ".cfg")
+            return path;
         if (parts.Length < 2 || !parts[0].Equals("packages", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Invalid source path in cleanup journal '{path}'.");
         PackageRepository.ValidateId(parts[1]);

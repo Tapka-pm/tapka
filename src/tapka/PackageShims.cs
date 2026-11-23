@@ -188,15 +188,54 @@ internal sealed class PackageShims(string root)
     public void Activate(string generation, InstallTransaction transaction) =>
         transaction.WriteFile(Pointer, Encoding.ASCII.GetBytes(generation));
 
-    public void RemoveRetired(IReadOnlyDictionary<string, ShimTarget> commands)
+    public IEnumerable<string> ArchivePublicRoutes(IEnumerable<string> names, string history, InstallTransaction transaction)
     {
-        if (!Directory.Exists(PublicDirectory)) return;
+        var settingsDirectory = ActiveGeneration is { } generation && Guid.TryParseExact(generation, "N", out _)
+            ? Path.Combine(GenerationDirectory(generation), "public") : null;
+        foreach (var name in names)
+        {
+            var command = PackageRepository.NormalizeCommand(name);
+            if (settingsDirectory is not null)
+            {
+                var settings = Path.Combine(settingsDirectory, command + ".cfg");
+                if (CleanupPackageFiles.CheckPath(root, Path.GetRelativePath(root, settings)) is { } flags &&
+                    !flags.HasFlag(FileAttributes.Directory))
+                {
+                    var archive = Path.Combine(GenerationDirectory(history), "public");
+                    transaction.EnsureDirectory(archive);
+                    transaction.WriteFile(Path.Combine(archive, command + ".cfg"), File.ReadAllBytes(settings));
+                    // A running public launcher may be locked. Withdrawing its settings disables new launches.
+                    yield return settings;
+                    continue;
+                }
+            }
+            var path = Path.Combine(PublicDirectory, command);
+            if (CleanupPackageFiles.CheckPath(root, Path.GetRelativePath(root, path)) is { } attributes &&
+                !attributes.HasFlag(FileAttributes.Directory))
+            {
+                var binary = File.ReadAllBytes(path);
+                if (ShimBinary.IsManaged(binary) && !ShimBinary.IsPublic(binary))
+                {
+                    var archive = Path.Combine(GenerationDirectory(history), "legacy");
+                    transaction.EnsureDirectory(archive);
+                    transaction.WriteFile(Path.Combine(archive, command), binary);
+                    yield return path;
+                }
+            }
+        }
+    }
+
+    public void RemoveRetired(IEnumerable<string> commands)
+    {
+        if (CleanupPackageFiles.CheckPath(root, Path.GetRelativePath(root, PublicDirectory)) is null) return;
+        var published = commands.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var path in Directory.GetFiles(PublicDirectory, "*.exe"))
         {
-            if (commands.ContainsKey(Path.GetFileName(path))) continue;
+            if (published.Contains(Path.GetFileName(path))) continue;
             try
             {
-                if (ShimBinary.IsPublic(File.ReadAllBytes(path))) File.Delete(path);
+                if (CleanupPackageFiles.CheckPath(root, Path.GetRelativePath(root, path)) is not null &&
+                    ShimBinary.IsPublic(File.ReadAllBytes(path))) File.Delete(path);
             }
             catch (IOException) { } // A running launcher can be removed on a later operation.
             catch (UnauthorizedAccessException) { }

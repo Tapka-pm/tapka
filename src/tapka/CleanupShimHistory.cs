@@ -129,7 +129,12 @@ internal sealed class CleanupShimHistory
     {
         TryRead(() =>
         {
-            if (ReadLauncher(image) is not { } settings) return;
+            if (ReadLauncher(image) is not { } settings)
+            {
+                // The launcher may have been retired before it started its child.
+                if (PathComparer.Equals(Path.GetDirectoryName(image), publicRoot)) ProtectPublicCommand(Path.GetFileName(image), keep);
+                return;
+            }
             if (PathComparer.Equals(settings.Target, ShimBinary.ActivePointer))
                 ProtectPublicCommand(Path.GetFileName(image), keep);
             else

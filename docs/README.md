@@ -18,6 +18,7 @@ You can also download `tapka-setup-win-x64.exe`, run it, and open a new terminal
 | Command | What it does |
 | --- | --- |
 | [`install`](install.md) | Install a portable package. |
+| [`uninstall`](uninstall.md) | Remove an installed package and its public commands. |
 | [`update`](update.md) | Refresh the package catalogs. |
 | [`upgrade`](upgrade.md) | Upgrade installed packages. |
 | [`list`](list.md) | See which packages are installed. |

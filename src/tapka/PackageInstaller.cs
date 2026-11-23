@@ -295,7 +295,7 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                     : "Already installed";
                 deps[release.Id].SetStatus(DepStatus.Installed, detail: detail);
             }
-            shims.RemoveRetired(publicCommands);
+            shims.RemoveRetired(publicCommands.Keys);
             if (upgrade)
                 updated = changes.Count(package => installed.GetValueOrDefault(package.Id)?.Version != package.Version);
         }

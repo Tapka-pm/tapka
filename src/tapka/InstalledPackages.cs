@@ -249,11 +249,30 @@ internal sealed class InstalledPackages : IDisposable
                 DELETE FROM package_versions WHERE id = $id AND version = $version;
                 """, transaction, ("$id", version.Id), ("$version", version.Version));
         }
+        RecordCleanup(batch, transaction);
+        transaction.Commit();
+    }
+
+    public void Deactivate(string batch, string id, bool required)
+    {
+        using var transaction = BeginWrite();
+        Execute(required ? "UPDATE packages SET selector = NULL WHERE id = $id" : """
+            UPDATE package_versions SET relative_path = (SELECT relative_path FROM packages WHERE id = $id)
+            WHERE id = $id AND version = (SELECT version FROM packages WHERE id = $id) AND relative_path IS NULL;
+            DELETE FROM packages WHERE id = $id;
+            """,
+            transaction, ("$id", id));
+        // package_versions stays registered until its files can be collected.
+        RecordCleanup(batch, transaction);
+        transaction.Commit();
+    }
+
+    private void RecordCleanup(string batch, SqliteTransaction transaction)
+    {
         Execute("""
             CREATE TABLE IF NOT EXISTS cleanup_commits (batch TEXT PRIMARY KEY NOT NULL);
             INSERT INTO cleanup_commits VALUES ($batch);
             """, transaction, ("$batch", batch));
-        transaction.Commit();
     }
 
     public bool WasCleanupCommitted(string batch)

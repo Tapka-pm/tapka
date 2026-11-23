@@ -17,7 +17,15 @@ internal static class TapkaCli
         var upgrade = new Command("upgrade", "Upgrade installed packages using their saved selectors.") { ids };
         var root = new RootCommand("Portable package manager for Windows.") { install, update, upgrade };
         InventoryCommands.AddTo(root, terminal);
-        root.Subcommands.Add(CleanupCommand(terminal));
+        var dryRun = new Option<bool>("--dry-run") { Description = "Show what would be removed." };
+        var cleanup = new Command("cleanup", "Remove unused package versions and orphaned dependencies.") { dryRun };
+        var uninstallId = new Argument<string>("package") { Description = "Installed package ID." };
+        var uninstall = new Command("uninstall", "Disable a package's public commands and remove unused versions.") { uninstallId };
+        ConfigureRemoval(cleanup, terminal, (removal, result, token) => removal.RunAsync(result.GetValue(dryRun), token));
+        ConfigureRemoval(uninstall, terminal, (removal, result, token) =>
+            removal.RunAsync(false, token, PackageRepository.ValidateId(result.GetRequiredValue(uninstallId).ToLowerInvariant())));
+        root.Subcommands.Add(cleanup);
+        root.Subcommands.Add(uninstall);
 
         Configure(install, terminal, async (result, scope, http, cache, source, architecture, powerShell, token) =>
         {
@@ -56,10 +64,9 @@ internal static class TapkaCli
         return root.Parse(args).InvokeAsync(new InvocationConfiguration { Output = terminal.Out, Error = terminal.Error });
     }
 
-    private static Command CleanupCommand(ITerminal terminal)
+    private static void ConfigureRemoval(Command command, ITerminal terminal,
+        Func<PackageCleanup, ParseResult, CancellationToken, Task<int>> run)
     {
-        var dryRun = new Option<bool>("--dry-run") { Description = "Show what would be removed." };
-        var command = new Command("cleanup", "Remove unused package versions and orphaned dependencies.") { dryRun };
 #if TAPKA_TEST_BUILD
         var testRoot = new Option<string>("--root") { Description = "Absolute test installation directory.", Required = true };
         command.Options.Add(testRoot);
@@ -68,17 +75,17 @@ internal static class TapkaCli
         {
             try
             {
-                if (!OperatingSystem.IsWindows()) throw new InvalidOperationException("Cleanup requires Windows.");
+                if (!OperatingSystem.IsWindows()) throw new InvalidOperationException($"{command.Name} requires Windows.");
 #if TAPKA_TEST_BUILD
                 var scope = InstallScope.Create(result.GetValue(testRoot));
 #else
                 var scope = InstallScope.Create();
 #endif
-                return await new PackageCleanup(scope, terminal).RunAsync(result.GetValue(dryRun), token);
+                return await run(new PackageCleanup(scope, terminal), result, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                terminal.Error.WriteLine("tapka: cleanup cancelled.");
+                terminal.Error.WriteLine($"tapka: {command.Name} cancelled.");
                 return 130;
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -88,7 +95,6 @@ internal static class TapkaCli
                 return 1;
             }
         });
-        return command;
     }
 
     private static void Configure(Command command, ITerminal terminal,

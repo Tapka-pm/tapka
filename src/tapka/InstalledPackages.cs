@@ -190,6 +190,33 @@ internal sealed class InstalledPackages : IDisposable
 
     public SqliteTransaction BeginWrite() => connection.BeginTransaction();
 
+    // Hooks belong to the active installation. Older databases acquire the table on first use.
+    public PackageHooks? Hooks(string id)
+    {
+        using var table = CreateCommand("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='package_hooks'");
+        if (table.ExecuteScalar() is null) return null;
+        using var command = CreateCommand("SELECT location, observed_version, version_script, uninstall_script FROM package_hooks WHERE id=$id",
+            null, ("$id", id));
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? new PackageHooks(reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1),
+            reader.IsDBNull(2) ? null : (byte[])reader[2], reader.IsDBNull(3) ? null : (byte[])reader[3]) : null;
+    }
+
+    public void SaveHooks(string id, PackageHooks? hooks, SqliteTransaction transaction)
+    {
+        Execute("""
+            CREATE TABLE IF NOT EXISTS package_hooks (
+                id TEXT PRIMARY KEY REFERENCES packages(id) ON DELETE CASCADE,
+                location TEXT NOT NULL, observed_version TEXT, version_script BLOB, uninstall_script BLOB);
+            """, transaction);
+        if (hooks is null)
+            Execute("DELETE FROM package_hooks WHERE id=$id", transaction, ("$id", id));
+        else
+            Execute("INSERT OR REPLACE INTO package_hooks VALUES ($id, $location, $observed, $probe, $uninstall)", transaction,
+                ("$id", id), ("$location", hooks.Location), ("$observed", hooks.ObservedVersion),
+                ("$probe", hooks.VersionScript), ("$uninstall", hooks.UninstallScript));
+    }
+
     private const string VersionsSchema = """
         CREATE TABLE package_versions (
             id TEXT NOT NULL, version TEXT NOT NULL COLLATE NOCASE, architecture TEXT, repository TEXT,

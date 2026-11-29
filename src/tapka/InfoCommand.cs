@@ -14,9 +14,11 @@ internal static class InfoCommand
         {
             var id = InventoryCommands.ReadId(result, infoId);
             var (package, manifest, requiredBy, installationTools, usedToInstall) = inventory.Details(id) ?? throw InventoryCommands.NotInstalled(id);
-            var directory = Path.Combine(scope.Root, package.PackagePath);
+            var hooks = inventory.Hooks(id);
+            var directory = hooks?.Location ?? Path.Combine(scope.Root, package.PackagePath);
             terminal.Out.WriteLine($"ID: {id}");
             terminal.Out.WriteLine($"Version: {package.Version}");
+            if (hooks?.ObservedVersion is { } observed) terminal.Out.WriteLine($"Observed version: {observed}");
             terminal.Out.WriteLine($"Selector: {package.Selector ?? "(none)"}");
             terminal.Out.WriteLine($"Installation: {InventoryCommands.Installation(package)}");
             terminal.Out.WriteLine($"Path: {directory}");

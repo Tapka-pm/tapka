@@ -1,6 +1,6 @@
 # `tapka install`
 
-Install a portable package from a Tapka catalog for your Windows account. The release must have a download for your Windows architecture, x64 or ARM64.
+Install a package from a Tapka catalog. Portable packages live in your Tapka directory. MSI packages use Windows Installer and may prompt for elevation. The release must have a download for your Windows architecture, x64 or ARM64.
 
 ```text
 tapka install <package>[@<version-or-alias>] [--repository <source>]
@@ -9,6 +9,7 @@ tapka install <package>[@<version-or-alias>] [--repository <source>]
 | Example | What it installs |
 | --- | --- |
 | `tapka install git` | The Git release marked `latest`. |
+| `tapka install epic-games-store` | Epic Games Launcher on Windows x64. An existing launcher with an equal or newer file timestamp is adopted. |
 | `tapka install dotnet-runtime@lts` | The .NET runtime release marked `lts`. |
 | `tapka install git@2.56.1.windows.1` | This exact Git release, if it is available in the catalog. |
 
@@ -16,7 +17,9 @@ Tapka saves your version choice for future [upgrades](upgrade.md). An alias foll
 
 ## What happens during installation
 
-Tapka verifies downloads and installs any required dependencies first. It installs from an archive, runs a PowerShell setup script, or does both, depending on the package. Supported archive formats are ZIP, TAR, TAR.GZ, 7z, RAR, and TAR.XZ. Tapka can install tools such as PowerShell 7 and 7-Zip automatically when needed.
+Tapka installs dependencies first and verifies each supplied download checksum. For portable packages it extracts an archive, runs a PowerShell setup script, or does both. Supported archive formats are ZIP, TAR, TAR.GZ, 7z, RAR, and TAR.XZ. Tapka can install tools such as PowerShell 7 and 7-Zip automatically when needed.
+
+For MSI packages, Tapka runs the catalog's version script before downloading. Epic's recipe compares the launcher's executable modification time against the MSI publication timestamp, both encoded in UTC as `YYYYMMDD.HHmm.ss` with numeric components. Tapka installs the MSI when needed, then records the observed version and installation directory. If the MSI retains an older file timestamp, Tapka remembers that it already applied this release to that file version.
 
 In an interactive terminal, progress for the package and its dependencies updates in place. With redirected output, Tapka prints the final progress summary. Tapka reuses saved files when the selected version is already installed and usable.
 

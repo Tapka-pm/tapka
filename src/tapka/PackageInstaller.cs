@@ -7,7 +7,8 @@ using Tapka.Terminal;
 namespace Tapka;
 
 internal sealed class PackageInstaller(InstallScope scope, PackageRepository repository, HttpClient http, ITerminal terminal, string? systemPowerShell,
-    CatalogCache? catalog = null, bool refreshCatalog = false)
+    CatalogCache? catalog = null, bool refreshCatalog = false,
+    Func<string, ITerminal, CancellationToken, Task>? installMsi = null)
 {
     public Task InstallAsync(string id, string version, string architecture, CancellationToken cancellationToken,
         bool verifyTapka = false, bool trackLatest = false) =>
@@ -100,7 +101,7 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                 var source = upgrade
                     ? sourceOverride ?? previous?.Repository ?? (previous is null ? parentSource : null) ?? repository.Source
                     : repository.Source;
-                if (previous is { IsPinned: true } &&
+                if (previous is { IsPinned: true } && (upgrade || inventory.Hooks(id)?.VersionScript is null) &&
                     (requestedVersion is null || !refreshCatalog && requestedVersion == previous.Version))
                 {
                     var manifest = currentManifests[id];
@@ -126,7 +127,7 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                         if (existing.Version != release.Version ||
                             existing.Architecture is not null && existing.Architecture != architecture ||
                             existing.Repository is not null && existing.Repository != origin.Source &&
-                                !string.Equals(existing.Checksum, release.Checksum, StringComparison.OrdinalIgnoreCase))
+                                (release.Checksum is null || !string.Equals(existing.Checksum, release.Checksum, StringComparison.OrdinalIgnoreCase)))
                         {
                             throw new IOException($"The saved installation of '{id}' {release.Version} conflicts with the requested release.");
                         }
@@ -165,14 +166,15 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                             await ResolveAsync(PackageArchive.ExtractorPackage, null, origin.Source, dep);
                         if (PackageArchive.NeedsBootstrap(release))
                             await ResolveAsync(PackageArchive.BootstrapPackage, null, origin.Source, dep);
-                        if (release.Script is not null && powerShell.Path is null)
-                        {
-                            if (visiting.Contains("powershell"))
-                                throw new IOException($"Installing '{id}' requires an existing PowerShell 7 installation.");
-                            await ResolveAsync("powershell", null, origin.Source, dep);
-                            if (!manifests["powershell"].Commands.ContainsKey("pwsh.exe"))
-                                throw new IOException("The PowerShell package must provide 'pwsh.exe' to run installation scripts.");
-                        }
+                    }
+                    if (release.NeedsPowerShell && powerShell.Path is null &&
+                        (downloads.Contains(id) || release.IsMsi || release.Uninstall is not null))
+                    {
+                        if (visiting.Contains("powershell"))
+                            throw new IOException($"Installing '{id}' requires an existing PowerShell 7 installation.");
+                        await ResolveAsync("powershell", null, origin.Source, dep);
+                        if (!manifests["powershell"].Commands.ContainsKey("pwsh.exe"))
+                            throw new IOException("The PowerShell package must provide 'pwsh.exe' to run installation scripts.");
                     }
                     plan.Add((release, origin));
                     dep.SetStatus(DepStatus.Awaiting);
@@ -201,9 +203,13 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
             var dependencyCommands = manifests.Keys.ToDictionary(id => id, id => PackageShims.DependencyCommands(manifests, id));
             PackageShims.CheckUnmanagedCommands(shims.PublicDirectory, publicCommands.Keys);
 
-            var changes = plan.Select(entry => selected[entry.Release.Id]).Where(package =>
+            InstalledPackage[] ChangedPackages() => plan.Select(entry => selected[entry.Release.Id]).Where(package =>
                 installed.GetValueOrDefault(package.Id) != package ||
                 !SameManifest(currentManifests[package.Id], manifests[package.Id])).ToArray();
+            var changes = ChangedPackages();
+            var hooks = new Dictionary<string, PackageHooks?>();
+            var msiResults = new Dictionary<string, string>();
+            var installedMsis = 0;
             var generation = Guid.NewGuid().ToString("N");
             var publishShims = changes.Length > 0 || (!upgrade && !shims.HasPublicGeneration(publicCommands.Keys));
             using var transaction = new InstallTransaction(scope.Root, output.Error.WriteLine);
@@ -219,23 +225,50 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var dep = deps[release.Id];
-                if (downloads.Contains(release.Id))
+                var package = selected[release.Id];
+                var previousHooks = inventory.Hooks(release.Id);
+                var uninstall = release.Uninstall is null ? null : await origin.ReadScriptAsync(release.Id, release.Uninstall, cancellationToken);
+                if (release.IsMsi)
                 {
-                    var package = selected[release.Id];
+                    var staging = transaction.CreateStagingDirectory(release.Id);
+                    var result = await ApplyMsiAsync(release, origin, staging, powerShell.Path!, previousHooks,
+                        installed.GetValueOrDefault(release.Id)?.Version, uninstall,
+                        upgrade && installed.ContainsKey(release.Id), dep, output, cancellationToken);
+                    if (result.Hooks is null)
+                    {
+                        selected[release.Id] = installed[release.Id];
+                        manifests[release.Id] = currentManifests[release.Id];
+                        msiResults[release.Id] = "Removed in Windows";
+                        continue;
+                    }
+                    hooks[release.Id] = result.Hooks;
+                    if (result.Installed) installedMsis++;
+                    msiResults[release.Id] = result.Installed ? "MSI installed" : $"Already installed ({result.Hooks.ObservedVersion})";
+                    if (downloads.Contains(release.Id))
+                    {
+                        transaction.PublishPackage(Directory.CreateDirectory(Path.Combine(staging, "receipt")).FullName, PackageDirectory(package));
+                        if (powerShell.Package is { } tool) installationTools.Add((package, tool));
+                    }
+                }
+                else if (downloads.Contains(release.Id))
+                {
                     var extractor = PackageArchive.Needs7Zip(release.Archive) ? selected[PackageArchive.ExtractorPackage] : null;
                     var bootstrap = PackageArchive.NeedsBootstrap(release) ? selected[PackageArchive.BootstrapPackage] : null;
                     var staged = await StagePackageAsync(release, origin, transaction.CreateStagingDirectory(release.Id),
                         dependencyCommands[release.Id].Count == 0 ? null : shims.DependencyDirectory(generation, release.Id),
                         powerShell.Path, GetTool(bootstrap), GetTool(extractor), dep, output, cancellationToken);
                     transaction.PublishPackage(staged, PackageDirectory(package));
-                    foreach (var tool in new[] { extractor, bootstrap, release.Script is null ? null : powerShell.Package })
+                    foreach (var tool in new[] { extractor, bootstrap, release.NeedsPowerShell ? powerShell.Package : null })
                     {
                         if (tool is not null) installationTools.Add((package, tool));
                     }
                     dep.SetStatus(DepStatus.Installing, detail: "Awaiting commit");
                 }
+                if (!release.IsMsi && (uninstall is not null || previousHooks is not null))
+                    hooks[release.Id] = uninstall is null ? null : new PackageHooks(PackageDirectory(package), null, null, uninstall);
                 if (release.Id == "powershell") powerShell = ExistingPowerShell();
             }
+            changes = ChangedPackages();
 
             if (verifyTapka || selected.ContainsKey("tapka") && changes.Any(package => package.Id is "tapka" or "dotnet-runtime-11"))
             {
@@ -272,6 +305,7 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                         inventory.Save(package, manifests[package.Id], database);
                     }
                     inventory.SaveInstallationTools(installationTools, database);
+                    foreach (var (id, saved) in hooks) inventory.SaveHooks(id, saved, database);
                     warnings = publicCommands.Count == 0 ? [] : scope.RegisterShims(shims.PublicDirectory,
                         changes.Where(package => package.Selector is not null).SelectMany(package => manifests[package.Id].Commands.Keys), transaction);
                     cancellationToken.ThrowIfCancellationRequested();
@@ -287,17 +321,25 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                 }
                 foreach (var warning in warnings) output.Error.WriteLine(warning);
             }
+            else if (hooks.Count != 0)
+            {
+                using var database = inventory.BeginWrite();
+                foreach (var (id, saved) in hooks) inventory.SaveHooks(id, saved, database);
+                database.Commit();
+                transaction.Commit();
+            }
             foreach (var (release, _) in plan)
             {
                 var previous = installed.GetValueOrDefault(release.Id)?.Version;
                 var detail = downloads.Contains(release.Id)
                     ? previous is null ? null : $"Updated {previous} -> {release.Version}"
                     : "Already installed";
-                deps[release.Id].SetStatus(DepStatus.Installed, detail: detail);
+                deps[release.Id].SetStatus(DepStatus.Installed, detail: msiResults.TryGetValue(release.Id, out var status) ? status : detail);
             }
             shims.RemoveRetired(publicCommands.Keys);
             if (upgrade)
-                updated = changes.Count(package => installed.GetValueOrDefault(package.Id)?.Version != package.Version);
+                updated = changes.Count(package => !msiResults.ContainsKey(package.Id) && installed.GetValueOrDefault(package.Id)?.Version != package.Version)
+                    + installedMsis;
         }
     }
 
@@ -327,7 +369,7 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
         {
             dep.SetStatus(DepStatus.Installing, detail: "Running install script");
             var script = Path.Combine(staging, "install.ps1");
-            await File.WriteAllBytesAsync(script, await origin.ReadScriptAsync(release, cancellationToken), cancellationToken);
+            await File.WriteAllBytesAsync(script, await origin.ReadScriptAsync(release.Id, release.Script, cancellationToken), cancellationToken);
             await RunScriptAsync(powerShell ?? throw new IOException("An existing PowerShell 7 installation is required."),
                 script, installer, stagedPackage, dependencies, bootstrap, output, cancellationToken, WriteDiagnostic);
         }
@@ -354,7 +396,6 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromMinutes(5));
-        var sha256 = release.Checksum.Length == 64;
         dep.SetStatus(DepStatus.Downloading);
         try
         {
@@ -376,13 +417,15 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
                 }
             }
 
-            dep.SetStatus(DepStatus.Downloading, detail: "Verifying checksum");
-            await using var input = File.OpenRead(installer);
-            var hash = Convert.ToHexString(sha256 ? await SHA256.HashDataAsync(input, deadline.Token)
-                : await SHA512.HashDataAsync(input, deadline.Token));
-            if (!hash.Equals(release.Checksum, StringComparison.OrdinalIgnoreCase))
+            if (release.Checksum is { } checksum)
             {
-                throw new InvalidDataException($"{release.Id} SHA-{(sha256 ? 256 : 512)} mismatch. Expected {release.Checksum}, got {hash}.");
+                dep.SetStatus(DepStatus.Downloading, detail: "Verifying checksum");
+                await using var input = File.OpenRead(installer);
+                var sha256 = checksum.Length == 64;
+                var hash = Convert.ToHexString(sha256 ? await SHA256.HashDataAsync(input, deadline.Token)
+                    : await SHA512.HashDataAsync(input, deadline.Token));
+                if (!hash.Equals(checksum, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"{release.Id} SHA-{(sha256 ? 256 : 512)} mismatch. Expected {checksum}, got {hash}.");
             }
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
@@ -395,6 +438,46 @@ internal sealed class PackageInstaller(InstallScope scope, PackageRepository rep
         }
 
         dep.SetStatus(DepStatus.Downloaded);
+    }
+
+    private async Task<(PackageHooks? Hooks, bool Installed)> ApplyMsiAsync(PackageRelease release, PackageRepository origin,
+        string staging, string shell, PackageHooks? previous, string? previousRelease, byte[]? uninstall, bool skipMissing,
+        Dep dep, ITerminal output, CancellationToken token)
+    {
+        var probe = Path.Combine(staging, "get_version.ps1");
+        var bytes = await origin.ReadScriptAsync(release.Id, release.GetVersion!, token);
+        await File.WriteAllBytesAsync(probe, bytes, token);
+        Task<PackageHooks.Observation?> Observe() =>
+            PackageHooks.ProbeAsync(shell, probe, release.Version, previous?.Location, output, token);
+        dep.SetStatus(DepStatus.Installing, detail: "Checking installed version");
+        var observation = await Observe();
+        if (skipMissing && observation is null) return (null, false);
+        // MSI can preserve a payload timestamp earlier than its publication on the CDN.
+        var alreadyApplied = observation is not null && previousRelease == release.Version &&
+            previous?.ObservedVersion == observation.Version &&
+            string.Equals(previous.Location, observation.Location, StringComparison.OrdinalIgnoreCase);
+        var needsInstall = observation is null || (observation.Older && !alreadyApplied);
+        if (needsInstall)
+        {
+            var msi = Path.Combine(staging, "installer.msi");
+            await DownloadAsync(release, msi, dep, token);
+            dep.SetStatus(DepStatus.Installing, detail: "Running Windows Installer");
+            await (installMsi ?? RunMsiAsync)(msi, output, token);
+            observation = await Observe() ?? throw new IOException($"Could not find '{release.Id}' after MSI installation.");
+        }
+        return (new PackageHooks(observation!.Location, observation.Version, bytes, uninstall), needsInstall);
+    }
+
+    private static Task RunMsiAsync(string installer, ITerminal output, CancellationToken token)
+    {
+#if TAPKA_TEST_BUILD
+        throw new IOException("The test client requires an isolated MSI runner.");
+#else
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "msiexec.exe"));
+        foreach (var arg in new[] { "/i", installer, "/norestart" }) start.ArgumentList.Add(arg);
+        return InstallProcess.RunAsync(start, "Windows Installer", output, token, timeout: TimeSpan.FromHours(1),
+            rebootIsSuccess: true);
+#endif
     }
 
     public static string? FindSystemPowerShell()

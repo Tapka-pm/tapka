@@ -43,6 +43,19 @@ internal sealed class PackageCleanup(InstallScope scope, ITerminal terminal)
                 ?? throw new IOException($"Package '{uninstallId}' is not installed.");
             requiredBy = manifests.Where(pair => pair.Value.Dependencies.Any(dependency => dependency.Id == uninstallId))
                 .Select(pair => pair.Key).Order(StringComparer.Ordinal).ToArray();
+            if (requiredBy.Length == 0 && inventory!.Hooks(package.Id) is { } hooks)
+            {
+                string? shell = null;
+                if (inventory.Find("powershell") is { } tool &&
+                    manifests["powershell"].Commands.TryGetValue("pwsh.exe", out var command))
+                {
+                    var path = Path.Combine(scope.Root, tool.PackagePath, command);
+                    if (File.Exists(path)) shell = path;
+                }
+                shell ??= PackageInstaller.FindSystemPowerShell() ?? throw new IOException("PowerShell 7 is required for this uninstall script.");
+                using var work = new InstallTransaction(scope.Root, terminal.Error.WriteLine);
+                await hooks.UninstallAsync(shell, work.CreateStagingDirectory(package.Id), package.Version, terminal, token);
+            }
             if (package.Selector is not null || requiredBy.Length == 0)
                 recovered &= await DeactivateAsync(inventory!, shims, package, packages, manifests, requiredBy.Length != 0, token);
             terminal.Out.WriteLine(requiredBy.Length == 0 ? $"Uninstalled {uninstallId}." :
@@ -85,6 +98,7 @@ internal sealed class PackageCleanup(InstallScope scope, ITerminal terminal)
         {
             var reason = id == uninstallId ? $"required by {string.Join(", ", requiredBy)}" :
                 id == "tapka" ? "active Tapka" : version.Package.Selector is not null ? "explicitly installed" :
+                inventory?.Hooks(id) is not null ? "managed uninstall; use tapka uninstall" :
                 id is "powershell" or PackageArchive.ExtractorPackage or PackageArchive.BootstrapPackage ? "installation tool" : null;
             if (reason is not null) Keep(version, reason);
         }

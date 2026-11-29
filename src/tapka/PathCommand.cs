@@ -14,7 +14,7 @@ internal static class PathCommand
         {
             var id = InventoryCommands.ReadId(result, pathId);
             var package = inventory.Find(id) ?? throw InventoryCommands.NotInstalled(id);
-            var directory = Path.Combine(scope.Root, package.PackagePath);
+            var directory = inventory.Hooks(id)?.Location ?? Path.Combine(scope.Root, package.PackagePath);
             if (!Directory.Exists(directory))
             {
                 throw new IOException($"Package directory '{directory}' is missing.");

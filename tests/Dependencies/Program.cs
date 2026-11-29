@@ -8,6 +8,11 @@ using Tapka.Terminal;
 
 var powerShell = PackageInstaller.FindSystemPowerShell() ?? throw new Exception("PowerShell 7 is required.");
 var arch = System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant();
+if (args is ["--msi"])
+{
+    await MsiTests.RunAsync(powerShell);
+    return;
+}
 if (args is ["--archives", .. var archiveArgs])
 {
     await ArchiveTests.RunAsync(arch, powerShell, archiveArgs);
@@ -39,7 +44,7 @@ try
     var installer = new PackageInstaller(scope, new PackageRepository(http, repository), http, terminal, systemPowerShell: null);
 
     void Recipe(string id, object[] dependencies, string[] commands, string version = "1",
-        string? script = null, Dictionary<string, byte[]>? files = null, bool? extract = null)
+        string? script = null, Dictionary<string, byte[]>? files = null, bool? extract = null, string? uninstall = null)
     {
         var directory = Directory.CreateDirectory(Path.Combine(repository, "packages", id)).FullName;
         var artifact = files ?? new Dictionary<string, byte[]> { ["tool.exe"] = cmdBytes };
@@ -60,6 +65,11 @@ try
             File.WriteAllText(Path.Combine(directory, "install.ps1"), script);
         }
         var install = new Dictionary<string, string> { ["type"] = "portable" };
+        if (uninstall is not null)
+        {
+            install["uninstall"] = "remove.ps1";
+            File.WriteAllText(Path.Combine(directory, "remove.ps1"), uninstall);
+        }
         if (extract ?? (script is null))
         {
             install["archive"] = "zip";
@@ -301,6 +311,17 @@ try
     await Fails(() => Install("invalid"), "Dependency cycle");
     Check(handler.Requests == requests, "An invalid recipe reached the download step.");
     Check(Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User) == userPath, "Real PATH changed.");
+    var marker = Path.Combine(root, "portable-hook-location");
+    Recipe("hooked", [], [], uninstall: $$"""
+        param([string]$InstallLocation)
+        [IO.File]::WriteAllText('{{marker.Replace("'", "''")}}', $InstallLocation)
+        """);
+    await Install("hooked");
+    File.Delete(Path.Combine(repository, "packages", "hooked", "remove.ps1"));
+    var cleaned = await new PackageCleanup(scope, terminal).RunAsync(false, CancellationToken.None, "hooked");
+    Check(cleaned == 0 && File.ReadAllText(marker) == Path.GetDirectoryName(PackageFile("hooked", "tool.exe")),
+        "Portable uninstall did not use the saved script and installation path.");
+    await MsiTests.RunAsync(powerShell);
     Console.WriteLine("Dependency tests passed.");
 }
 finally

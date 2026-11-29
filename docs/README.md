@@ -1,6 +1,6 @@
 # Tapka user guide
 
-Tapka installs and manages portable apps for your Windows account.
+Tapka installs portable apps for your Windows account and manages MSI applications such as Epic Games Launcher.
 
 ## Get started
 
@@ -17,7 +17,7 @@ You can also download `tapka-setup-win-x64.exe`, run it, and open a new terminal
 
 | Command | What it does |
 | --- | --- |
-| [`install`](install.md) | Install a portable package. |
+| [`install`](install.md) | Install a package from a catalog. |
 | [`uninstall`](uninstall.md) | Remove an installed package and its public commands. |
 | [`update`](update.md) | Refresh the package catalogs. |
 | [`upgrade`](upgrade.md) | Upgrade installed packages. |

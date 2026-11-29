@@ -6,7 +6,8 @@ namespace Tapka;
 internal static class InstallProcess
 {
     public static async Task RunAsync(ProcessStartInfo start, string description, ITerminal terminal, CancellationToken cancellationToken,
-        Func<Process, CancellationToken, Task>? readOutput = null, TimeSpan? timeout = null, Action<string>? diagnostic = null)
+        Func<Process, CancellationToken, Task>? readOutput = null, TimeSpan? timeout = null, Action<string>? diagnostic = null,
+        bool rebootIsSuccess = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         start.UseShellExecute = false;
@@ -55,7 +56,9 @@ internal static class InstallProcess
             throw;
         }
 
-        if (process.ExitCode != 0)
+        if (rebootIsSuccess && process.ExitCode == 3010)
+            terminal.Out.WriteLine("Windows Installer requires a restart.");
+        else if (process.ExitCode != 0)
         {
             throw new IOException($"The {description} failed (exit code {process.ExitCode}).");
         }

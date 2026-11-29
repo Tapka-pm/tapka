@@ -18,7 +18,7 @@
     <ProjectReference Include="../Tapka.Terminal/Tapka.Terminal.csproj" />
     <ProjectReference Include="../Tapka.Progress/Tapka.Progress.csproj" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
-    <Compile Include="../tapka/*.cs" Exclude="../tapka/Program.cs;../tapka/TapkaCli.cs;../tapka/InventoryCommands.cs" />
+    <Compile Include="../tapka/*.cs" Exclude="../tapka/Program.cs;../tapka/TapkaCli.cs;../tapka/InventoryCommands.cs;../tapka/*Command.cs" />
     <AssemblyMetadata Include="TapkaVersion" Value="$(Version)" />
   </ItemGroup>
   <PropertyGroup>

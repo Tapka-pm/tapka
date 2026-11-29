@@ -7,7 +7,11 @@ namespace Tapka;
 internal sealed record PackageDependency(string Id, Dictionary<string, string> Rename);
 
 internal sealed record PackageRelease(string Id, string Version, PackageDependency[] Dependencies,
-    Uri DownloadUrl, string Checksum, string? Script, ArchiveFormat? Archive, Dictionary<string, string> Commands);
+    Uri DownloadUrl, string? Checksum, string? Script, ArchiveFormat? Archive, Dictionary<string, string> Commands,
+    bool IsMsi, string? GetVersion, string? Uninstall)
+{
+    public bool NeedsPowerShell => Script is not null || IsMsi || Uninstall is not null;
+}
 
 internal sealed class PackageRepository(HttpClient http, string source, string? snapshot = null)
 {
@@ -60,29 +64,30 @@ internal sealed class PackageRepository(HttpClient http, string source, string? 
                 throw new InvalidDataException("The download URL must use HTTPS.");
             }
 
+            var install = target.GetProperty("install");
+            var installType = RequiredString(install, "type");
+            var isMsi = installType == "msi";
             var hasSha256 = download.TryGetProperty("sha256", out var sha256);
             var hasSha512 = download.TryGetProperty("sha512", out var sha512);
             var checksum = hasSha256 == hasSha512 ? null : (hasSha256 ? sha256 : sha512).GetString();
-            if (checksum is null || checksum.Length != (hasSha256 ? 64 : 128) ||
-                !checksum.All(Uri.IsHexDigit))
+            if (!(isMsi && !hasSha256 && !hasSha512) &&
+                (checksum is null || checksum.Length != (hasSha256 ? 64 : 128) || !checksum.All(Uri.IsHexDigit)))
             {
                 throw new InvalidDataException("A download must have exactly one valid SHA-256 or SHA-512 checksum.");
             }
 
-            var install = target.GetProperty("install");
-            var hasScript = install.TryGetProperty("script", out _);
+            var script = OptionalScript(install, "script");
+            var uninstall = OptionalScript(install, "uninstall");
+            var getVersion = OptionalScript(config, "get_version");
             var hasArchive = install.TryGetProperty("archive", out _);
-            if (RequiredString(install, "type") != "portable" || (!hasScript && !hasArchive))
+            if (isMsi && (getVersion is null || script is not null || hasArchive))
+                throw new InvalidDataException("An MSI recipe requires get_version and installs the MSI directly.");
+            if (!isMsi && (installType != "portable" || (script is null && !hasArchive)))
             {
                 throw new InvalidDataException("A portable recipe must specify an archive, a PowerShell script, or both.");
             }
 
-            var script = hasScript ? RelativePath(RequiredString(install, "script")) : null;
             ArchiveFormat? archive = hasArchive ? PackageArchive.Parse(RequiredString(install, "archive")) : null;
-            if (script is not null && !script.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("The installation script must use the .ps1 extension.");
-            }
 
             var commands = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var command in target.GetProperty("commands").EnumerateObject())
@@ -94,7 +99,9 @@ internal sealed class PackageRepository(HttpClient http, string source, string? 
             }
 
             var dependencies = ReadDependencies(release.GetProperty("dependencies"));
-            return new PackageRelease(id, version, dependencies, url, checksum, script, archive, commands);
+            if (isMsi && commands.Count != 0)
+                throw new InvalidDataException("MSI packages do not export portable commands.");
+            return new PackageRelease(id, version, dependencies, url, checksum, script, archive, commands, isMsi, getVersion, uninstall);
         }
         catch (Exception error) when (error is JsonException or InvalidDataException
             or KeyNotFoundException or InvalidOperationException)
@@ -175,8 +182,16 @@ internal sealed class PackageRepository(HttpClient http, string source, string? 
         throw new InvalidDataException($"Version alias cycle at '{version}'.");
     }
 
-    public Task<byte[]> ReadScriptAsync(PackageRelease release, CancellationToken cancellationToken) =>
-        ReadAsync(release.Id, release.Script!, cancellationToken);
+    private static string? OptionalScript(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out _)) return null;
+        var path = RelativePath(RequiredString(element, name));
+        return path.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) ? path :
+            throw new InvalidDataException($"'{name}' must use the .ps1 extension.");
+    }
+
+    public Task<byte[]> ReadScriptAsync(string id, string path, CancellationToken cancellationToken) =>
+        ReadAsync(id, path, cancellationToken);
 
     public static string GetDownloadFilename(Uri url)
     {

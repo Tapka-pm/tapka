@@ -415,7 +415,7 @@ internal static class ArchiveTests
         Check(missing.ExitCode == 1 && missing.Error.Contains(Path.Combine(app, marker)), "Incomplete legacy metadata was accepted.");
         File.WriteAllText(Path.Combine(app, marker), "1");
 
-        var results = await Task.WhenAll(Command(legacy, "list"), Command(legacy, "list", "--explicit"));
+        var results = await Task.WhenAll(Command(legacy, "list"), Command(legacy, "list", "--root-only"));
         Check(results.All(result => result.ExitCode == 0) &&
             results[0].Output.Contains("app\t1\tlts\texplicit") && results[0].Output.Contains("dep\t2\t-\tautomatic") &&
             results[1].Output.Contains("app\t1\tlts\texplicit") && !results[1].Output.Contains("dep"),

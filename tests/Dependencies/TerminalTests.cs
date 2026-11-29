@@ -11,7 +11,7 @@ internal static class TerminalTests
         var standardError = Console.Error;
         using (var terminal = new TerminalTestConsole(width: 120, height: 10, isInteractive: false))
         {
-            var code = await TapkaCli.RunAsync(["list", "--explicit", "--root", installation], terminal);
+            var code = await TapkaCli.RunAsync(["list", "--root-only", "--root", installation], terminal);
             var screen = terminal.GetScreenText();
             Check(code == 0 && screen.Contains("VERSION") && screen.Contains("explicit"),
                 $"Expected the installed package on the virtual screen, got exit code {code}: {screen}");
@@ -21,6 +21,24 @@ internal static class TerminalTests
         using var error = new StringWriter();
         ITerminal recording = new RecordingTerminal(output, error);
 
+        var listCode = await TapkaCli.RunAsync(["ls", "^[AB]$", "--root", installation], recording);
+        var listed = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Check(listCode == 0 && error.ToString().Length == 0 && listed.Length == 3 &&
+            listed[1].StartsWith("a\t") && listed[2].StartsWith("b\t"),
+            "Expected ls to match package IDs using a case-insensitive regular expression.");
+
+        output.GetStringBuilder().Clear();
+        var explicitCode = await TapkaCli.RunAsync(["ls", "^[AB]$", "--root-only", "--root", installation], recording);
+        listed = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Check(explicitCode == 0 && error.ToString().Length == 0 && listed.Length == 2 && listed[1].StartsWith("a\t"),
+            "Expected the regular expression to combine with the explicit filter.");
+
+        output.GetStringBuilder().Clear();
+        var invalidQueryCode = await TapkaCli.RunAsync(["list", "[", "--root", installation], recording);
+        Check(invalidQueryCode == 1 && output.ToString().Length == 0 && error.ToString().StartsWith("tapka: "),
+            "Expected an invalid regular expression to report an error on stderr.");
+
+        error.GetStringBuilder().Clear();
         var helpCode = await TapkaCli.RunAsync(["--help"], recording);
         Check(helpCode == 0 && output.ToString().Contains("List installed packages") && error.ToString().Length == 0,
             "Expected CLI help on the supplied stdout writer.");

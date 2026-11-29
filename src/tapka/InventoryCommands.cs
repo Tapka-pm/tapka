@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.CommandLine;
+using System.Text.RegularExpressions;
 using Tapka.Terminal;
 
 namespace Tapka;
@@ -40,7 +41,7 @@ internal static class InventoryCommands
                 return 130;
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
-                or InvalidOperationException or SqliteException or ArgumentException or System.Text.Json.JsonException)
+                or InvalidOperationException or SqliteException or ArgumentException or RegexMatchTimeoutException or System.Text.Json.JsonException)
             {
                 terminal.Error.WriteLine($"tapka: {error.Message}");
                 return 1;

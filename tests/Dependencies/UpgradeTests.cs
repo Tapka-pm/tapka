@@ -225,7 +225,7 @@ internal static class UpgradeTests
 
         await Command("install", "dep", "--repository", local);
         Check((await Command("uninstall", "dep")).Contains("required by demo") && !File.Exists(Public("dep-tool")) &&
-            (await Command("list", "dep", "--explicit")).Length == 0 &&
+            (await Command("list", "dep", "--root-only")).Length == 0 &&
             (await ArchiveTests.Run(Public("demo"), root, "/d", "/c", "dep-tool.exe /d /c exit 23")).ExitCode == 23,
             "Uninstall did not withdraw the explicit command while preserving the private dependency.");
         await Run(binary, 1, "uninstall", "other@1");

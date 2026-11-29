@@ -299,13 +299,13 @@ internal sealed class InstalledPackages : IDisposable
         return reader.Read() ? ReadPackage(reader) : null;
     }
 
-    public IReadOnlyList<InstalledPackage> List(string? query = null, bool explicitOnly = false)
+    public IReadOnlyList<InstalledPackage> List(bool explicitOnly = false)
     {
         using var command = CreateCommand($"""
             SELECT {Columns} FROM packages
-            WHERE ($explicit = 0 OR selector IS NOT NULL) AND instr(id, $query) > 0
+            WHERE $explicit = 0 OR selector IS NOT NULL
             ORDER BY id
-            """, null, ("$explicit", explicitOnly), ("$query", query?.ToLowerInvariant() ?? ""));
+            """, null, ("$explicit", explicitOnly));
         using var reader = command.ExecuteReader();
         var result = new List<InstalledPackage>();
         while (reader.Read())
